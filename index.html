@@ -170,11 +170,11 @@ const maps=[
 ];
 
 const cars=[
- {name:'레드 볼트',color:0xe53935,max:50,accel:21,turn:1.06,grip:.90,collision:46,desc:'균형형 카트'},
- {name:'블루 스톰',color:0x287cff,max:55,accel:19,turn:.99,grip:.94,collision:32,desc:'속도형 카트'},
- {name:'퍼플 드리프터',color:0x9b45ff,max:46,accel:20,turn:1.16,grip:.70,collision:36,desc:'드리프트형 카트'},
- {name:'그린 스프린터',color:0x31c76a,max:53,accel:27,turn:1.02,grip:.90,collision:38,desc:'가속형 카트'},
- {name:'블랙 가디언',color:0x20252c,max:47,accel:19,turn:.98,grip:.88,collision:88,desc:'충돌형 카트'}
+ {name:'레드 볼트',color:0xe53935,max:53,accel:24,turn:1.06,grip:.90,collision:46,desc:'균형형 카트'},
+ {name:'블루 스톰',color:0x287cff,max:55,accel:21,turn:.99,grip:.94,collision:32,desc:'속도형 카트'},
+ {name:'퍼플 드리프터',color:0x9b45ff,max:52,accel:24,turn:1.16,grip:.70,collision:36,desc:'드리프트형 카트'},
+ {name:'그린 스프린터',color:0x31c76a,max:54,accel:30,turn:1.02,grip:.90,collision:38,desc:'가속형 카트'},
+ {name:'블랙 가디언',color:0x20252c,max:52,accel:23,turn:.98,grip:.88,collision:88,desc:'충돌형 카트'}
 ];
 let selectedMap=Number(window.__selectedMapIndex)||0,selectedCar=0,selectedDifficulty=Number(window.__selectedDifficulty)||1,selectedRecordMap=0,racing=false,finished=false;
 let raceStartTime=0,finalTime=0,lastResultTime=null;
@@ -1128,14 +1128,14 @@ function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDel
     const driftGain=boosting>0?128:92;
     boost=Math.min(100,boost+driftGain*dt);
     const driftStat=THREE.MathUtils.clamp((1.2-c.grip)/.5,0,1);
-    const driftSpeedLoss=(1.15+0.90*driftTime+0.14*driftTime*driftTime)*(1-.42*driftStat);
+    const driftSpeedLoss=(2.8+2.0*driftTime+0.65*driftTime*driftTime)*(1-.12*driftStat);
     speed=Math.max(0,speed-driftSpeedLoss*dt);
-    const driftSlip=THREE.MathUtils.clamp(driftTime/3.0,0,1);
-    const slipStrength=(1.0+2.0*driftSlip)*(boosting>0?1.35:1.0);
+    const driftSlip=THREE.MathUtils.clamp(driftTime/2.4,0,1);
+    const slipStrength=(1.25+1.5*driftSlip)*(boosting>0?1.05:1.0);
     lateralVelocity=THREE.MathUtils.lerp(
       lateralVelocity,
-      -steer*speed*.42*(1.25-c.grip)*slipStrength,
-      Math.min(1,dt*5)
+      -steer*speed*.55*(1.25-c.grip)*slipStrength,
+      Math.min(1,dt*7)
     );
   }else{
     // 드리프트를 놓는 순간 드리프트 감속 효과를 완전히 끝내고 정상 가속으로 돌아간다.
@@ -1160,11 +1160,11 @@ function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDel
       createBoostEffect();
     }
   }
-  if(boosting>0){boosting=Math.max(0,boosting-dt);speed=Math.min(c.max+22,speed+42*dt);boost=Math.min(100,boost+6.5*dt);updateBoostEffect(dt);if(boosting<=0)clearBoostEffect()}
+  if(boosting>0){boosting=Math.max(0,boosting-dt);speed=Math.min(c.max+22,speed+(drifting?0:42*dt));boost=Math.min(100,boost+6.5*dt);updateBoostEffect(dt);if(boosting<=0)clearBoostEffect()}
   speed=THREE.MathUtils.clamp(speed,-c.max*.45,c.max+(boosting>0?22:0)+towBonus);
   // 드리프트는 차체가 즉시 방향을 바꾸지 않고 옆으로 미끄러지도록 처리
-  const speedRatio=THREE.MathUtils.clamp(Math.abs(speed)/c.max,0,1);const speedResponse=THREE.MathUtils.clamp(Math.abs(speed)/42,0,1.35);const isBalance=c.name==='레드 볼트';const driftAngleFactor=drifting?(0.70+speedRatio*0.62)*(isBalance?1.05:1.0):1.0;const steerPower=(.76+speedResponse*.34)*c.turn*(drifting?1.18:1.0)*driftAngleFactor;if(steer!==0)player.rotation.y+=steer*steerPower*dt*(speed>=0?1:-1);
-  const f=new THREE.Vector3(Math.sin(player.rotation.y),0,Math.cos(player.rotation.y));const side=new THREE.Vector3(Math.cos(player.rotation.y),0,-Math.sin(player.rotation.y));player.position.addScaledVector(f,speed*dt);player.position.addScaledVector(side,lateralVelocity*dt);const driftGrip=drifting?THREE.MathUtils.clamp(.93+THREE.MathUtils.clamp(driftTime/3.0,0,1)*.065,.93,.995):.55;lateralVelocity*=drifting?Math.pow(driftGrip,dt*60):Math.pow(.55,dt*60);
+  const speedRatio=THREE.MathUtils.clamp(Math.abs(speed)/c.max,0,1);const speedResponse=THREE.MathUtils.clamp(Math.abs(speed)/42,0,1.35);const driftAngleFactor=drifting?(0.72+speedRatio*.18):1.0;const steerPower=(.76+speedResponse*.34)*c.turn*(drifting?.78:1.0)*driftAngleFactor;if(steer!==0)player.rotation.y+=steer*steerPower*dt*(speed>=0?1:-1);
+  const f=new THREE.Vector3(Math.sin(player.rotation.y),0,Math.cos(player.rotation.y));const side=new THREE.Vector3(Math.cos(player.rotation.y),0,-Math.sin(player.rotation.y));player.position.addScaledVector(f,speed*dt);player.position.addScaledVector(side,lateralVelocity*dt);const driftGrip=drifting?THREE.MathUtils.clamp(.965+THREE.MathUtils.clamp(driftTime/2.4,0,1)*.03,.965,.995):.55;lateralVelocity*=drifting?Math.pow(driftGrip,dt*60):Math.pow(.55,dt*60);
   resolveTrackBoundary();
   resolveObstacleCollisions();
   resolveRemoteKartCollisions();
