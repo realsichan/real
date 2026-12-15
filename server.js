@@ -8,7 +8,7 @@ const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = __dirname;
 const rooms = new Map();
 const MAX_PLAYERS = 8;
-const ADMIN_PASSWORD = 'hanchan0705';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 
 let records = [];
 
@@ -218,6 +218,34 @@ const server = http.createServer(async (req,res)=>{
   }
 
 
+  // 관리자 비밀번호 확인
+  // 비밀번호는 클라이언트 코드에 저장하지 않음
+  if(
+    req.url === '/api/admin/check' &&
+    req.method === 'POST'
+  ){
+    try{
+      const data = await readJson(req);
+
+      if(!ADMIN_PASSWORD || data.password !== ADMIN_PASSWORD){
+        res.writeHead(403);
+        return res.end('Forbidden');
+      }
+
+      res.writeHead(200,{
+        'content-type':'application/json; charset=utf-8',
+        'cache-control':'no-store'
+      });
+
+      return res.end(JSON.stringify({ok:true}));
+
+    }catch(e){
+      res.writeHead(400);
+      return res.end('Bad request');
+    }
+  }
+
+
   // 기록 삭제
   if(
     req.url === '/api/records' &&
@@ -226,7 +254,7 @@ const server = http.createServer(async (req,res)=>{
     try{
       const data = await readJson(req);
 
-      if(data.password !== ADMIN_PASSWORD){
+      if(!ADMIN_PASSWORD || data.password !== ADMIN_PASSWORD){
         res.writeHead(403);
         return res.end('Forbidden');
       }
@@ -392,6 +420,7 @@ wss.on('connection',(ws)=>{
 
         ready:false,
         finished:false,
+        finishTime:0,
         state:{}
       };
 
@@ -492,6 +521,7 @@ wss.on('connection',(ws)=>{
 
           ready:false,
           finished:false,
+          finishTime:0,
           state:{}
         }
       );
@@ -760,6 +790,7 @@ wss.on('connection',(ws)=>{
       ){
         p.ready = false;
         p.finished = false;
+        p.finishTime = 0;
         p.state = {};
       }
 
@@ -788,6 +819,21 @@ wss.on('connection',(ws)=>{
       }
 
       me.finished = true;
+      me.finishTime = Math.max(0,Number(m.time)||0);
+
+      if(Number.isFinite(Number(m.lap))){
+        me.state.lap = Math.max(
+          1,
+          Math.floor(Number(m.lap))
+        );
+      }
+
+      if(Number.isFinite(Number(m.progress))){
+        me.state.progress = Math.max(
+          0,
+          Math.min(0.999999,Number(m.progress))
+        );
+      }
 
       const rank =
         room.finishRanks.length + 1;
@@ -861,7 +907,11 @@ wss.on('connection',(ws)=>{
           Number(m.color) ||
           0xffffff,
         lap:
-          Number(m.lap) || 1,
+          Math.max(1,Math.floor(Number(m.lap) || 1)),
+        progress:
+          Number.isFinite(Number(m.progress))
+            ? Math.max(0,Math.min(0.999999,Number(m.progress)))
+            : 0,
         speed:
           Number(m.speed) || 0
       };
@@ -890,65 +940,57 @@ wss.on('connection',(ws)=>{
 
 function buildRankings(room){
 
-  const finished =
-    [
-      ...room.finishRanks
-    ]
-      .sort(
-        (a,b)=>a.rank-b.rank
-      )
-      .map(r=>{
+  const ranked = [...room.players.values()].sort((a,b)=>{
 
-        const p =
-          room.players.get(r.id);
+    const aLap = Math.max(1,Number(a.state?.lap)||1);
+    const bLap = Math.max(1,Number(b.state?.lap)||1);
 
-        return {
-          rank:r.rank,
-          id:r.id,
-          name:
-            p?.name || '플레이어',
-          time:r.time,
-          car:
-            carsName(
-              p?.carId
-            ),
-          finished:true
-        };
-      });
+    // 1순위: 랩 수
+    if(aLap !== bLap){
+      return bLap-aLap;
+    }
 
-
-  const finishedIds =
-    new Set(
-      finished.map(
-        r=>r.id
-      )
+    const aProgress = Math.max(
+      0,
+      Math.min(0.999999,Number(a.state?.progress)||0)
     );
 
+    const bProgress = Math.max(
+      0,
+      Math.min(0.999999,Number(b.state?.progress)||0)
+    );
 
-  const dnf =
-    [
-      ...room.players.values()
-    ]
-      .filter(
-        p =>
-          !finishedIds.has(p.id)
-      )
-      .map(
-        (p,i)=>({
-          rank:
-            finished.length + i + 1,
-          id:p.id,
-          name:
-            p.name || '플레이어',
-          time:0,
-          car:
-            carsName(p.carId),
-          finished:false
-        })
-      );
+    // 2순위: 코스 진행도
+    if(Math.abs(aProgress-bProgress) > 0.0001){
+      return bProgress-aProgress;
+    }
 
+    // 진행도가 같으면 완주한 플레이어 우선
+    if(!!a.finished !== !!b.finished){
+      return a.finished ? -1 : 1;
+    }
 
-  return finished.concat(dnf);
+    // 둘 다 완주했다면 완주 시간이 빠른 순서
+    if(a.finished && b.finished){
+      return (a.finishTime||0)-(b.finishTime||0);
+    }
+
+    return String(a.name||'').localeCompare(String(b.name||''));
+  });
+
+  return ranked.map((p,i)=>({
+    rank:i+1,
+    id:p.id,
+    name:p.name||'플레이어',
+    time:p.finished ? (Number(p.finishTime)||0) : 0,
+    car:carsName(p.carId),
+    finished:!!p.finished,
+    lap:Math.max(1,Number(p.state?.lap)||1),
+    progress:Math.max(
+      0,
+      Math.min(0.999999,Number(p.state?.progress)||0)
+    )
+  }));
 }
 
 
