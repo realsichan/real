@@ -14,7 +14,7 @@
 #countdown{position:fixed;inset:0;z-index:15;display:flex;align-items:center;justify-content:center;color:#fff;font-size:96px;font-weight:900;text-shadow:0 8px 30px #000;pointer-events:none}.pauseOverlay{position:fixed;inset:0;z-index:25;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.62);backdrop-filter:blur(3px);color:#fff}.pausePanel{width:min(430px,88vw);padding:30px;border-radius:24px;background:rgba(15,22,40,.96);border:1px solid rgba(255,255,255,.16);box-shadow:0 25px 80px rgba(0,0,0,.5);text-align:center}.pauseTitle{font-size:42px;font-weight:900;margin-bottom:10px}.pauseSub{opacity:.72;margin-bottom:24px}.pauseBtns{display:flex;flex-direction:column;gap:10px}.hidden{display:none!important}.difficultyCard{min-height:305px;padding:0 0 22px!important;overflow:hidden;text-align:left;display:flex!important;flex-direction:column!important;align-items:stretch!important;justify-content:flex-start!important;gap:0!important;background:#202a43!important}.difficultyCard:nth-child(4){grid-column:1}.difficultyCard:nth-child(5){grid-column:2}.randomDifficultyPanel{grid-column:3;grid-row:2;align-self:stretch;display:flex;flex-direction:column;gap:7px;padding:10px;border-radius:18px;background:#18233a;border:1px solid rgba(255,255,255,.12);min-height:160px}.randomDifficultyTitle{font-size:13px;font-weight:900;opacity:.9;text-align:center;margin-bottom:2px}.randomDifficultyPanel .btn{padding:9px 8px;font-size:13px;border-radius:11px;min-height:36px}.difficultyVisual{height:145px;display:flex;align-items:center;justify-content:center;margin:0;border-radius:0 0 16px 16px;font-size:58px}.difficultyVisual .stars{font-size:62px;letter-spacing:7px;color:#ffd42a;text-shadow:0 3px 0 rgba(180,120,0,.28),0 0 10px rgba(255,211,55,.18);white-space:nowrap}.difficultyName{padding:22px 18px 0;font-size:25px;font-weight:900;text-align:left}.result{font-size:20px;margin:15px 0 25px}
 @media(max-width:900px){.cards{grid-template-columns:repeat(2,1fr)}.randomDifficultyPanel{grid-column:2;grid-row:3;min-height:0}}
 @media(max-width:700px){.title{font-size:32px}.cards{grid-template-columns:1fr}.panel{padding:24px}.cards .card{display:none}.cards .card.selected{display:block}.randomDifficultyPanel{grid-column:1;grid-row:auto;width:100%}#minimap{width:170px;height:128px;right:10px;top:10px}}
-table th,table td{padding:10px 8px;border-bottom:1px solid rgba(255,255,255,.12);text-align:center}table th{position:sticky;top:0;background:#1b2438}#lastResultToast{z-index:30}</style>
+table th,table td{padding:10px 8px;border-bottom:1px solid rgba(255,255,255,.12);text-align:center}table th{position:sticky;top:0;background:#1b2438}#onlineRankBoard{position:fixed;right:14px;top:180px;z-index:12;width:230px;max-height:42vh;overflow:hidden;padding:10px 11px;border-radius:14px;background:rgba(5,10,22,.82);border:1px solid rgba(255,255,255,.2);color:#fff;font-size:13px;font-weight:800;pointer-events:none;box-shadow:0 8px 24px rgba(0,0,0,.25)}#onlineRankBoard .rankTitle{font-size:14px;margin-bottom:6px;color:#ffe36b}#onlineRankBoard .rankRow{display:flex;gap:7px;align-items:center;padding:5px 2px;border-top:1px solid rgba(255,255,255,.10)}#onlineRankBoard .rankNo{width:18px;color:#ffe36b}#onlineRankBoard .rankName{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#onlineRankBoard .rankProgress{opacity:.82;font-variant-numeric:tabular-nums}@media(max-width:700px){#onlineRankBoard{top:145px;right:10px;width:180px;font-size:11px;padding:8px}}#lastResultToast{z-index:30}</style>
 </head>
 <body>
 <div id="menu" class="screen"><div class="panel"><h1 class="title">3D 카트 레이싱</h1><div class="menuBtns"><button class="btn" id="startBtn">게임 시작</button><button class="btn secondary" id="howBtn">조작 방법</button><button class="btn secondary" id="recordBtn">기록 게시판</button><button class="btn blue" id="licenseBtn">라이선스</button><button class="btn green" id="onlineBtn">온라인 멀티플레이</button></div></div></div>
@@ -34,6 +34,7 @@ table th,table td{padding:10px 8px;border-bottom:1px solid rgba(255,255,255,.12)
 <div id="howScreen" class="screen hidden"><div class="panel"><h2>조작 방법</h2><p><b>W</b> 전진 &nbsp; <b>S</b> 후진</p><p><b>A</b> 좌회전 &nbsp; <b>D</b> 우회전</p><p><b>Shift</b> : 드리프트 &nbsp; <b>Space</b> : 부스트 (게이지 100%)</p><button class="btn secondary" id="howBack">돌아가기</button></div></div>
 <div id="recordScreen" class="screen hidden"><div class="panel"><h2>기록 게시판</h2><p class="sub" style="margin-bottom:14px">맵별로 따로 순위가 집계됩니다.</p><div id="recordMapTabs" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:0 0 18px"></div><div id="recordTableWrap"></div><div class="menuBtns"><button class="btn secondary" id="recordBack">메인으로</button><button class="btn secondary" id="adminBtn">관리자</button><button class="btn danger hidden" id="clearRecordsBtn">전체 기록 초기화</button></div><div id="adminState" class="sub hidden" style="margin-top:10px">관리자 모드: 기록 삭제 가능</div></div></div>
 <div id="resultScreen" class="screen hidden"><div class="panel"><h2>레이스 종료!</h2><div class="result" id="resultText"></div><div class="menuBtns"><button class="btn" id="retryBtn">다시 하기</button><button class="btn secondary" id="resultMenu">메인 메뉴</button></div></div></div>
+<div id="onlineRankBoard" class="hidden"></div>
 <div id="hud" class="hidden">속도: <span id="speed">0</span> km/h<br>랩: <span id="lap">1</span> / <span id="lapTotal">2</span><br>시간: <span id="timer">00:00.00</span><br><span id="mapName"></span><div class="boostBox">BOOST <span id="boostPct">0% · 0/2</span><div class="boostOuter"><div id="boostInner" class="boostInner"></div></div></div></div>
 <canvas id="minimap" class="hidden" width="440" height="330"></canvas><div id="countdown" class="hidden"></div><div id="pauseOverlay" class="pauseOverlay hidden"><div class="pausePanel"><div class="pauseTitle">일시 정지</div><div class="pauseSub">ESC를 다시 누르면 게임이 계속됩니다.</div><div class="pauseBtns"><button class="btn green" id="resumeBtn">계속하기</button><button class="btn" id="pauseRestartBtn">현재 맵 다시 시작</button><button class="btn secondary" id="pauseMapBtn">맵 선택으로</button><button class="btn secondary" id="pauseMenuBtn">메인 화면으로</button></div></div></div>
 <script>
@@ -90,7 +91,7 @@ table th,table td{padding:10px 8px;border-bottom:1px solid rgba(255,255,255,.12)
   q('onlineBack')?.addEventListener('click',()=>show('menu'));
   q('recordBtn')?.addEventListener('click',()=>show('recordScreen'));
   q('recordBack')?.addEventListener('click',()=>show('menu'));
-  q('adminBtn')?.addEventListener('click',()=>{const pw=prompt('관리자 비밀번호를 입력하세요.');if(pw==='hanchan0705'){window.__adminMode=true;window.showAdminControls?.();window.renderRecordBoardPublic?.();alert('관리자 모드가 활성화되었습니다.')}else if(pw!==null) alert('비밀번호가 올바르지 않습니다.');});
+  q('adminBtn')?.addEventListener('click',async()=>{const pw=prompt('관리자 비밀번호를 입력하세요.');if(pw===null)return;try{const r=await fetch('/api/admin/check',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:pw})});if(!r.ok)throw new Error('auth');window.__adminPassword=pw;window.__adminMode=true;window.showAdminControls?.();window.renderRecordBoardPublic?.();alert('관리자 모드가 활성화되었습니다.')}catch(e){alert('비밀번호가 올바르지 않거나 서버에 연결할 수 없습니다.');}});
   q('clearRecordsBtn')?.addEventListener('click',()=>window.clearRecordsPublic?.());
   window.renderDifficultyFallback=renderDifficultyFallback;
   window.renderMapFallback=renderMapFallback;
@@ -185,7 +186,6 @@ let licenseTestMode=null, licenseTestDef=null, licenseTestLimit=0, licenseTestDe
 
 const RECORD_KEY='miniKartRaceBoard';
 const OLD_RECORD_KEYS=['miniKartRaceBoardV2'];
-const ADMIN_PASSWORD='hanchan0705';
 
 function fmtTime(sec){
   const m=Math.floor(sec/60);
@@ -323,6 +323,23 @@ let remoteKarts=new Map();
 function wsUrl(){return (location.protocol==='https:'?'wss://':'ws://')+location.host}
 function setOnlineStatus(t){const e=$('onlineStatus');if(e)e.textContent=t||''}
 function setLobbyStatus(t){const e=$('lobbyStatus');if(e)e.textContent=t||''}
+function renderOnlineRankBoard(){
+ const box=$('onlineRankBoard');
+ if(!box)return;
+ if(!onlineRaceActive||!onlineRoomCode||!racing||finished){box.classList.add('hidden');return;}
+ box.classList.remove('hidden');
+ const now=performance.now();
+ if(renderOnlineRankBoard._last&&now-renderOnlineRankBoard._last<120)return;
+ renderOnlineRankBoard._last=now;
+ const rows=[];
+ rows.push({id:onlinePlayerId,name:($('onlineName')?.value||'나').trim()||'나',lap:Number(lap)||1,progress:Number(progress)||0,finished:!!onlineFinished,mine:true});
+ for(const p of (window.__onlineSnapshot||[])){
+   if(!p||p.id===onlinePlayerId)continue;
+   rows.push({id:p.id,name:p.name||'플레이어',lap:Number(p.lap)||1,progress:Number(p.progress)||0,finished:!!p.finished,mine:false});
+ }
+ rows.sort((a,b)=>b.lap-a.lap||b.progress-a.progress||(Number(b.finished)-Number(a.finished)));
+ box.innerHTML='<div class="rankTitle">실시간 순위 · 랩 우선</div>'+rows.map((p,i)=>`<div class="rankRow"><b class="rankNo">${i+1}</b><span class="rankName">${p.mine?'▶ ':''}${escapeHtml(p.name)}</span><span class="rankProgress">${p.finished?'완주':`${p.lap}L ${(p.progress*100).toFixed(0)}%`}</span></div>`).join('');
+}
 function mapPreviewHtml(m){const mirror=[...maps].indexOf(m)>=0 && [1,3,5,7,9,11].includes([...maps].indexOf(m))?-1:1;const pts=m.points.map(p=>[p[0]*mirror,p[1]]);const xs=pts.map(p=>p[0]),zs=pts.map(p=>p[1]);const minX=Math.min(...xs),maxX=Math.max(...xs),minZ=Math.min(...zs),maxZ=Math.max(...zs);const sc=Math.min(72/Math.max(1,maxX-minX),52/Math.max(1,maxZ-minZ)),dx=(100-(maxX-minX)*sc)/2,dy=(76-(maxZ-minZ)*sc)/2;const d=pts.map((p,k)=>`${k?'L':'M'} ${(p[0]-minX)*sc+dx} ${(maxZ-p[1])*sc+dy}`).join(' ');return `<div><div style="font-size:20px;font-weight:900;margin-bottom:8px">${escapeHtml(m.name)} · ${'★'.repeat(m.stars)}</div><div style="height:120px;border-radius:12px;background:#${m.sky.toString(16).padStart(6,'0')};display:flex;align-items:center;justify-content:center"><svg viewBox="0 0 100 76" style="width:100%;height:100%"><path d="${d}" fill="none" stroke="#11151b" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/><path d="${d}" fill="none" stroke="#c7ccd1" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/></svg></div><p style="margin:10px 0 0;opacity:.8">${escapeHtml(m.desc)} · ${m.laps} LAP</p></div>`}
 function renderOnlineCarCards(){
   const box=$('onlineCarCards'); if(!box)return;
@@ -373,7 +390,7 @@ function connectWS(){
   else if(m.type==='snapshot'){
     window.__onlineSnapshot=m.players||[];
     updateRemoteKarts(window.__onlineSnapshot);
-    window.dispatchEvent(new CustomEvent('onlineSnapshot',{detail:window.__onlineSnapshot}));
+    window.dispatchEvent(new CustomEvent('onlineSnapshot',{detail:window.__onlineSnapshot}));renderOnlineRankBoard();
   }
   else if(m.type==='firstFinish'){
     onlineFirstFinishDeadline=performance.now()+Number(m.remaining||10000);
@@ -443,7 +460,7 @@ async function renderRecordBoard(){
    if(!window.__adminMode)return;
    const nickname=btn.dataset.deleteName;
    if(!confirm(`'${nickname}'의 ${mapName} 기록을 삭제할까요?`))return;
-   try{const r=await fetch('/api/records',{method:'DELETE',headers:{'content-type':'application/json'},body:JSON.stringify({map:mapName,nickname,password:ADMIN_PASSWORD})});if(!r.ok)throw new Error('delete');const x=await r.json();saveRecordsLocal(x);await renderRecordBoard();}catch(e){alert('기록 삭제에 실패했습니다. 서버 연결을 확인하세요.');}
+   try{const r=await fetch('/api/records',{method:'DELETE',headers:{'content-type':'application/json'},body:JSON.stringify({map:mapName,nickname,password:window.__adminPassword||''})});if(!r.ok)throw new Error('delete');const x=await r.json();saveRecordsLocal(x);await renderRecordBoard();}catch(e){alert('기록 삭제에 실패했습니다. 서버 연결을 확인하세요.');}
  });
 }
 
@@ -548,7 +565,7 @@ $('onlineStartRaceBtn').onclick=()=>{if(ws?.readyState===1)ws.send(JSON.stringif
 
 const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(64,innerWidth/innerHeight,.1,700),renderer=new THREE.WebGLRenderer({antialias:true});renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.shadowMap.enabled=false;document.body.appendChild(renderer.domElement);
 scene.add(new THREE.HemisphereLight(0xffffff,0x49634a,1.6));const sun=new THREE.DirectionalLight(0xffffff,1.4);sun.position.set(40,90,35);scene.add(sun);
-const world=new THREE.Group();scene.add(world);let player,trackCurve,trackPoints=[],trackWidth=16,walls=[],obstacles=[];let speed=0,boost=0,boostCount=0,boosting=0,lap=1,lastProgress=0,progress=0,countdownTimer=0,driftTime=0;let lateralVelocity=0;let cameraSmoothYaw=0;let cameraReady=false;const cameraLookTarget=new THREE.Vector3();const cameraFollowTarget=new THREE.Vector3();
+const world=new THREE.Group();scene.add(world);let player,trackCurve,trackPoints=[],trackWidth=16,walls=[],obstacles=[];let speed=0,boost=0,boostCount=0,boosting=0,lap=1,lastProgress=0,progress=0,lapTravel=0,countdownTimer=0,driftTime=0;let lateralVelocity=0;let cameraSmoothYaw=0;let cameraReady=false;const cameraLookTarget=new THREE.Vector3();const cameraFollowTarget=new THREE.Vector3();
 let boostEffectGroup=null,boostEffectTime=0;
 function createBoostEffect(){
   if(!player)return;
@@ -786,7 +803,7 @@ function buildMap(){
   }
  }
  player=makeKart(cars[selectedCar].color,selectedCar);player.position.copy(p0);player.position.y=.08;player.rotation.y=Math.atan2(tan0.x,tan0.z);cameraSmoothYaw=player.rotation.y;cameraReady=true;cameraLookTarget.copy(player.position).add(new THREE.Vector3(0,.9,0));cameraFollowTarget.set(player.position.x,7.2,player.position.z);world.add(player);
- speed=0;boost=0;boostCount=0;boosting=0;spacePressed=false;clearBoostEffect();lap=1;lastProgress=0;progress=0;driftTime=0;lateralVelocity=0;finished=false;raceStartTime=0;finalTime=0;
+ speed=0;boost=0;boostCount=0;boosting=0;spacePressed=false;clearBoostEffect();lap=1;lapTravel=0;lastProgress=nearestProgress(player.position).t;progress=lastProgress;driftTime=0;lateralVelocity=0;finished=false;raceStartTime=0;finalTime=0;
  $('mapName').textContent=maps[selectedMap].name+' · '+('★'.repeat(maps[selectedMap].stars));$('timer').textContent='00:00.00';drawMinimap();
 }
 function nearestProgress(pos){let best=0,bestD=Infinity;for(let i=0;i<trackPoints.length;i++){const p=trackPoints[i],d=(p.x-pos.x)**2+(p.z-pos.z)**2;if(d<bestD){bestD=d;best=i/(trackPoints.length-1)}}return {t:best,d:Math.sqrt(bestD)}}
@@ -1010,7 +1027,7 @@ function showOnlineRaceEnded(rankings){
   const list=Array.isArray(rankings)?rankings:[];
   const rows=list.map((r,i)=>{
     const rank=Number(r.rank)||i+1;
-    const status=r.finished?fmtTime(Number(r.time)||0):'완주 실패';
+    const status=r.finished?`완주 · ${fmtTime(Number(r.time)||0)}`:`미완주 · ${Number(r.lap)||1}랩 · ${Math.round((Number(r.progress)||0)*100)}% 진행`;
     const car=r.car?` · ${escapeHtml(r.car)}`:'';
     return `<div style="display:flex;align-items:center;gap:12px;padding:12px 14px;margin:7px 0;border-radius:12px;background:#273451;text-align:left"><b style="width:36px;font-size:20px">${rank}</b><span style="flex:1;font-weight:900">${escapeHtml(r.name||'플레이어')}</span><span style="font-weight:800">${status}${car}</span></div>`;
   }).join('');
@@ -1045,7 +1062,7 @@ function updateRaceCamera(dt,fast=false){
   camera.lookAt(cameraLookTarget);
 }
 
-function hideRaceUI(){$('hud').classList.add('hidden');$('minimap').classList.add('hidden')}
+function hideRaceUI(){$('hud').classList.add('hidden');$('minimap').classList.add('hidden');$('onlineRankBoard')?.classList.add('hidden')}
 function setPauseUI(on){paused=on;const ov=$('pauseOverlay');if(!ov)return;if(on){ov.classList.remove('hidden');keys.KeyW=keys.KeyA=keys.KeyS=keys.KeyD=keys.Space=keys.ShiftLeft=keys.ShiftRight=false;}else{ov.classList.add('hidden');}}
 function togglePause(){if(!racing&& !paused) return;setPauseUI(!paused);}
 function leaveRaceTo(screenId){paused=false;racing=false;finished=false;countdownTimer=0;setPauseUI(false);hideRaceUI();$('countdown').classList.add('hidden');keys.KeyW=keys.KeyA=keys.KeyS=keys.KeyD=keys.Space=keys.ShiftLeft=keys.ShiftRight=false;if(player){world.remove(player);player=null;}while(world.children.length)world.remove(world.children[0]);show(screenId);}
@@ -1053,7 +1070,7 @@ $('resumeBtn').onclick=()=>setPauseUI(false);
 $('pauseRestartBtn').onclick=()=>{ if(window.__onlineSnapshot?.length && onlineRoomCode){ alert('온라인 레이스에서는 방장과 함께 다시 시작해야 합니다.'); return; } $('pauseOverlay').classList.add('hidden'); $('resultScreen').classList.add('hidden'); startRaceNow(false); };
 $('pauseMapBtn').onclick=()=>leaveRaceTo('mapScreen');
 $('pauseMenuBtn').onclick=()=>leaveRaceTo('menu');
-function startRaceNow(fromOnline=false){onlineRaceActive=!!fromOnline;document.querySelectorAll('.screen').forEach(e=>e.classList.add('hidden'));buildMap();$('hud').classList.remove('hidden');$('minimap').classList.remove('hidden');$('countdown').classList.remove('hidden');countdownTimer=3;racing=false;paused=false;finished=false;onlineFinished=false;onlineFirstFinishDeadline=0;licenseTestDeadline=0;setPauseUI(false); if(fromOnline){onlineReady=false;}}
+function startRaceNow(fromOnline=false){onlineRaceActive=!!fromOnline;document.querySelectorAll('.screen').forEach(e=>e.classList.add('hidden'));buildMap();$('hud').classList.remove('hidden');$('minimap').classList.remove('hidden');$('onlineRankBoard')?.classList.toggle('hidden',!fromOnline);$('countdown').classList.remove('hidden');countdownTimer=3;racing=false;paused=false;finished=false;onlineFinished=false;onlineFirstFinishDeadline=0;licenseTestDeadline=0;setPauseUI(false); if(fromOnline){onlineReady=false;}}
 $('raceBtn').onclick=()=>startRaceNow(false);
 $('retryBtn').onclick=()=>{$('resultScreen').classList.add('hidden');buildMap();$('hud').classList.remove('hidden');$('minimap').classList.remove('hidden');$('countdown').classList.remove('hidden');countdownTimer=3;racing=false;paused=false;setPauseUI(false)};
 $('resultMenu').onclick=()=>{racing=false;hideRaceUI();show('menu')};
@@ -1082,7 +1099,7 @@ async function finish(){
 
   if(onlineRoomCode && ws?.readyState===1){
     onlineFinished=true;
-    ws.send(JSON.stringify({type:'finishRace',time:finalTime}));
+    ws.send(JSON.stringify({type:'finishRace',time:finalTime,lap,progress}));
     hideRaceUI();
     return;
   }
@@ -1168,11 +1185,11 @@ function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDel
   resolveTrackBoundary();
   resolveObstacleCollisions();
   resolveRemoteKartCollisions();
-  const n=nearestProgress(player.position);progress=n.t;if(lastProgress>.82&&progress<.18){lap++;if(lap>(maps[selectedMap].laps||2)){finish();} }lastProgress=progress;
-  $('speed').textContent=Math.round(Math.abs(speed)*2.45);$('lap').textContent=lap;$('lapTotal').textContent=maps[selectedMap].laps||2;const elapsedNow=(performance.now()-raceStartTime)/1000;const licenseLeft=licenseTestMode&&licenseTestDeadline?Math.max(0,(licenseTestDeadline-performance.now())/1000):null;$('timer').textContent=licenseLeft!==null?fmtCountdown(licenseLeft):fmtTime(elapsedNow);$('boostPct').textContent=boosting>1.20?'BOOST!':(Math.round(boost)+'% · '+boostCount+'/2');$('boostInner').style.width=Math.min(100,boost)+'%';$('boostInner').style.background=boostCount>=2?'#22d3ee':(boostCount>0||boost>=100?'#ffe600':'#22d3ee');
+  const n=nearestProgress(player.position);progress=n.t;const trackTangent=trackCurve.getTangentAt(n.t).normalize();const kartForward=new THREE.Vector3(Math.sin(player.rotation.y),0,Math.cos(player.rotation.y));const movingForward=speed>1.0 && kartForward.dot(trackTangent)>0.35;let progressDelta=progress-lastProgress;if(progressDelta<-.5)progressDelta+=1;else if(progressDelta>.5)progressDelta-=1;if(movingForward&&progressDelta>0&&progressDelta<.08)lapTravel+=progressDelta;if(lastProgress>.82&&progress<.18&&movingForward&&lapTravel>=.80){lap++;lapTravel=0;if(lap>(maps[selectedMap].laps||2)){finish();}}lastProgress=progress;
+  $('speed').textContent=Math.round(Math.abs(speed)*2.45);renderOnlineRankBoard();$('lap').textContent=lap;$('lapTotal').textContent=maps[selectedMap].laps||2;const elapsedNow=(performance.now()-raceStartTime)/1000;const licenseLeft=licenseTestMode&&licenseTestDeadline?Math.max(0,(licenseTestDeadline-performance.now())/1000):null;$('timer').textContent=licenseLeft!==null?fmtCountdown(licenseLeft):fmtTime(elapsedNow);$('boostPct').textContent=boosting>1.20?'BOOST!':(Math.round(boost)+'% · '+boostCount+'/2');$('boostInner').style.width=Math.min(100,boost)+'%';$('boostInner').style.background=boostCount>=2?'#22d3ee':(boostCount>0||boost>=100?'#ffe600':'#22d3ee');
   const behind=new THREE.Vector3(-Math.sin(player.rotation.y)*10,6.3,-Math.cos(player.rotation.y)*10).add(player.position);updateRaceCamera(dt,true);drawMinimap();
   if(ws?.readyState===1 && !startRaceNow._lastNet){startRaceNow._lastNet=0;}
-  if(ws?.readyState===1 && performance.now()-startRaceNow._lastNet>100){startRaceNow._lastNet=performance.now(); ws.send(JSON.stringify({type:'state',x:player.position.x,y:player.position.y,z:player.position.z,rot:player.rotation.y,color:cars[selectedCar].color,lap,speed}));}
+  if(ws?.readyState===1 && performance.now()-startRaceNow._lastNet>100){startRaceNow._lastNet=performance.now(); ws.send(JSON.stringify({type:'state',x:player.position.x,y:player.position.y,z:player.position.z,rot:player.rotation.y,color:cars[selectedCar].color,lap,progress,speed}));}
  }else if(player){updateRaceCamera(dt,false)}
  updateRemoteKartTransforms(dt);
  renderer.render(scene,camera)
