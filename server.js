@@ -1,1106 +1,999 @@
+
+'use strict';
+
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { WebSocketServer } = require('ws');
+const { WebSocketServer, WebSocket } = require('ws');
 
-const PORT = Number(process.env.PORT || 3000);
-const PUBLIC = __dirname;
+const PORT = Number(process.env.PORT) || 3000;
+const ROOT = __dirname;
+const RECORDS_FILE = path.join(ROOT, 'records.json');
+const MAX_PLAYERS = 5;
+const MAX_BODY_BYTES = 32 * 1024;
+const MAX_WS_PAYLOAD = 16 * 1024;
+const SNAPSHOT_INTERVAL_MS = 50;
+const FIRST_FINISH_WINDOW_MS = 10_000;
+const LOBBY_RESET_DELAY_MS = 5_000;
+
+let records = loadRecords();
 const rooms = new Map();
-const MAX_PLAYERS = 8;
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+const sessions = new Map();
 
-let records = [];
-
-const MAP_STARS = [1,1,4,4,3,3,2,5,1,4,3,2,5];
-
-function sortRecords(){
-  records.sort((a,b)=>a.time-b.time || a.date-b.date);
+function loadRecords() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(RECORDS_FILE, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
-function mergeRecord(input){
-  const nickname =
-    String(input.nickname || '플레이어')
-      .trim()
-      .slice(0,12) || '플레이어';
+function saveRecords() {
+  try {
+    fs.writeFileSync(RECORDS_FILE, JSON.stringify(records, null, 2), 'utf8');
+  } catch (error) {
+    console.error('기록 저장 실패:', error.message);
+  }
+}
 
-  const map = String(input.map || '').slice(0,80);
-  const time = Number(input.time);
+function jsonResponse(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(body),
+    'cache-control': 'no-store'
+  });
+  res.end(body);
+}
 
-  if(!map || !Number.isFinite(time) || time <= 0) return;
+function readRequestBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    let size = 0;
 
-  const next = {
-    nickname,
-    map,
-    time,
-    stars: Number(input.stars) || 0,
-    car: String(input.car || '-').slice(0,40),
-    date: Number(input.date) || Date.now()
-  };
+    req.on('data', chunk => {
+      size += chunk.length;
 
-  const idx = records.findIndex(
-    r =>
-      r.map === map &&
-      r.nickname.toLowerCase() === nickname.toLowerCase()
-  );
+      if (size > MAX_BODY_BYTES) {
+        reject(new Error('요청 크기가 너무 큽니다.'));
+        req.destroy();
+        return;
+      }
 
-  if(idx >= 0){
-    if(time < records[idx].time){
-      records[idx] = next;
-    }
-  }else{
-    records.push(next);
+      body += chunk.toString('utf8');
+    });
+
+    req.on('end', () => {
+      if (!body) return resolve({});
+
+      try {
+        resolve(JSON.parse(body));
+      } catch {
+        reject(new Error('JSON 형식이 올바르지 않습니다.'));
+      }
+    });
+
+    req.on('error', reject);
+  });
+}
+
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a || ''), 'utf8');
+  const right = Buffer.from(String(b || ''), 'utf8');
+
+  return left.length === right.length &&
+    left.length > 0 &&
+    crypto.timingSafeEqual(left, right);
+}
+
+function normalizeRecord(raw) {
+  if (!raw || typeof raw !== 'object' || !raw.map) return null;
+
+  const time = Number(raw.time);
+
+  if (!Number.isFinite(time) || time <= 0 || time > 24 * 60 * 60) {
+    return null;
   }
 
-  sortRecords();
+  return {
+    nickname: String(raw.nickname || '플레이어').trim().slice(0, 12) || '플레이어',
+    map: String(raw.map).slice(0, 80),
+    time,
+    stars: Math.max(0, Math.min(5, Number(raw.stars) || 0)),
+    car: String(raw.car || '-').slice(0, 40),
+    date: Number(raw.date) || Date.now()
+  };
 }
 
-const uid = () =>
-  crypto.randomBytes(8).toString('hex');
+function mergeRecord(next) {
+  const key = `${next.map.toLowerCase()}||${next.nickname.toLowerCase()}`;
 
-function roomCode(){
+  const index = records.findIndex(item =>
+    `${String(item.map).toLowerCase()}||${String(item.nickname).toLowerCase()}` === key
+  );
+
+  if (index < 0) {
+    records.push(next);
+  } else if (next.time < Number(records[index].time)) {
+    records[index] = next;
+  }
+
+  records.sort((a, b) =>
+    Number(a.time) - Number(b.time) ||
+    Number(a.date) - Number(b.date)
+  );
+
+  if (records.length > 500) {
+    records = records.slice(0, 500);
+  }
+
+  saveRecords();
+}
+
+function getAdminExpectedPassword() {
+  return String(process.env.ADMIN_PASSWORD || '');
+}
+
+const server = http.createServer(async (req, res) => {
+  const method = req.method || 'GET';
+
+  let pathname;
+
+  try {
+    pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    pathname = decodeURIComponent(pathname);
+  } catch {
+    return jsonResponse(res, 400, { error: '잘못된 URL입니다.' });
+  }
+
+  if (pathname === '/health') {
+    return jsonResponse(res, 200, {
+      ok: true,
+      rooms: rooms.size,
+      maxPlayers: MAX_PLAYERS
+    });
+  }
+
+  if (pathname === '/api/records' && method === 'GET') {
+    return jsonResponse(res, 200, records);
+  }
+
+  if (pathname === '/api/admin/check' && method === 'POST') {
+    try {
+      const body = await readRequestBody(req);
+      const expected = getAdminExpectedPassword();
+
+      if (!expected) {
+        return jsonResponse(res, 503, {
+          ok: false,
+          error: '서버에 ADMIN_PASSWORD 환경변수가 설정되지 않았습니다.'
+        });
+      }
+
+      return jsonResponse(res, 200, {
+        ok: safeEqual(body.password, expected)
+      });
+    } catch (error) {
+      return jsonResponse(res, 400, {
+        ok: false,
+        error: error.message
+      });
+    }
+  }
+
+  if (pathname === '/api/records' && method === 'POST') {
+    try {
+      const body = await readRequestBody(req);
+      const record = normalizeRecord(body);
+
+      if (!record) {
+        return jsonResponse(res, 400, {
+          error: '기록 데이터가 올바르지 않습니다.'
+        });
+      }
+
+      mergeRecord(record);
+      return jsonResponse(res, 200, records);
+    } catch (error) {
+      return jsonResponse(res, 400, {
+        error: error.message
+      });
+    }
+  }
+
+  if (pathname === '/api/records' && method === 'DELETE') {
+    try {
+      const body = await readRequestBody(req);
+      const expected = getAdminExpectedPassword();
+
+      if (!expected || !safeEqual(body.password, expected)) {
+        return jsonResponse(res, 403, {
+          error: '관리자 인증에 실패했습니다.'
+        });
+      }
+
+      const mapName = String(body.map || '').slice(0, 80).toLowerCase();
+      const nickname = String(body.nickname || '').slice(0, 12).toLowerCase();
+
+      records = records.filter(item =>
+        !(
+          String(item.map).toLowerCase() === mapName &&
+          String(item.nickname).toLowerCase() === nickname
+        )
+      );
+
+      saveRecords();
+      return jsonResponse(res, 200, records);
+    } catch (error) {
+      return jsonResponse(res, 400, {
+        error: error.message
+      });
+    }
+  }
+
+  if (method !== 'GET' && method !== 'HEAD') {
+    return jsonResponse(res, 405, {
+      error: '허용되지 않은 요청입니다.'
+    });
+  }
+
+  const relativePath = pathname === '/'
+    ? 'index.html'
+    : pathname.replace(/^\/+/, '');
+
+  const filePath = path.resolve(ROOT, relativePath);
+
+  if (filePath !== ROOT && !filePath.startsWith(ROOT + path.sep)) {
+    res.writeHead(403);
+    return res.end('Forbidden');
+  }
+
+  fs.stat(filePath, (statError, stat) => {
+    if (statError || !stat.isFile()) {
+      res.writeHead(404, {
+        'content-type': 'text/plain; charset=utf-8'
+      });
+
+      return res.end('Not found');
+    }
+
+    const ext = path.extname(filePath).toLowerCase();
+
+    const mime = {
+      '.html': 'text/html; charset=utf-8',
+      '.js': 'text/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.ico': 'image/x-icon'
+    }[ext] || 'application/octet-stream';
+
+    res.writeHead(200, {
+      'content-type': mime,
+      'content-length': stat.size,
+      'cache-control': ext === '.html'
+        ? 'no-cache'
+        : 'public, max-age=3600'
+    });
+
+    if (method === 'HEAD') return res.end();
+
+    fs.createReadStream(filePath).pipe(res);
+  });
+});
+
+const wss = new WebSocketServer({
+  noServer: true,
+  perMessageDeflate: false,
+  maxPayload: MAX_WS_PAYLOAD
+});
+
+server.on('upgrade', (req, socket, head) => {
+  let pathname = '/';
+
+  try {
+    pathname = new URL(req.url || '/', 'http://localhost').pathname;
+  } catch {}
+
+  if (pathname !== '/' && pathname !== '/ws') {
+    socket.destroy();
+    return;
+  }
+
+  wss.handleUpgrade(req, socket, head, ws => {
+    wss.emit('connection', ws, req);
+  });
+});
+
+function send(ws, message) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+  if (ws.bufferedAmount > 256 * 1024) {
+    ws.close(1013, '전송 대기 데이터가 너무 많습니다.');
+    return;
+  }
+
+  try {
+    ws.send(JSON.stringify(message));
+  } catch {}
+}
+
+function broadcast(room, message) {
+  const payload = JSON.stringify(message);
+
+  for (const player of room.players.values()) {
+    const ws = player.ws;
+
+    if (ws.readyState !== WebSocket.OPEN) continue;
+
+    if (ws.bufferedAmount > 256 * 1024) {
+      ws.close(1013, '전송 대기 데이터가 너무 많습니다.');
+      continue;
+    }
+
+    try {
+      ws.send(payload);
+    } catch {}
+  }
+}
+
+function createRoomCode() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
   let code;
 
-  do{
-    code = crypto
-      .randomBytes(4)
-      .toString('base64')
-      .replace(/[^A-Z0-9]/gi,'')
-      .slice(0,5)
-      .toUpperCase();
-  }while(!code || rooms.has(code));
+  do {
+    const bytes = crypto.randomBytes(5);
+
+    code = Array.from(
+      bytes,
+      b => alphabet[b % alphabet.length]
+    ).join('');
+  } while (rooms.has(code));
 
   return code;
 }
 
-function send(ws,msg){
-  if(ws && ws.readyState === ws.OPEN){
-    ws.send(JSON.stringify(msg));
-  }
+function cleanName(value) {
+  return String(value || '플레이어')
+    .replace(/[<>\u0000-\u001f]/g, '')
+    .trim()
+    .slice(0, 12) || '플레이어';
 }
 
-function publicPlayers(room){
-  return [...room.players.values()].map(p=>({
-    id:p.id,
-    name:p.name,
-    host:p.id === room.hostId,
-    carId:p.carId,
-    ready:!!p.ready
+function intInRange(value, min, max, fallback) {
+  const number = Number(value);
+
+  return Number.isInteger(number)
+    ? Math.max(min, Math.min(max, number))
+    : fallback;
+}
+
+function lobbyPlayers(room) {
+  return [...room.players.values()].map(p => ({
+    id: p.id,
+    name: p.name,
+    carId: p.carId,
+    ready: !!p.ready,
+    host: p.id === room.hostId
   }));
 }
 
-/*
- * 렉 개선:
- * 같은 메시지를 플레이어마다 JSON.stringify하지 않고
- * 한 번만 문자열로 만든 뒤 전송
- */
-function broadcast(room,msg){
-  const data = JSON.stringify(msg);
-
-  for(const p of room.players.values()){
-    if(p.ws && p.ws.readyState === p.ws.OPEN){
-      p.ws.send(data);
-    }
-  }
-}
-
-function syncPlayers(room){
-  broadcast(room,{
-    type:'players',
-    players:publicPlayers(room),
-    code:room.code,
-    hostId:room.hostId,
-    mapId:room.mapId,
-    randomMode:room.randomMode
+function sendRoom(room, player) {
+  send(player.ws, {
+    type: 'room',
+    code: room.code,
+    hostId: room.hostId,
+    mapId: room.mapId,
+    maxPlayers: MAX_PLAYERS,
+    players: lobbyPlayers(room)
   });
 }
 
-function leave(ws){
-  const id = ws.playerId;
-  const code = ws.roomCode;
-
-  if(!id || !code) return;
-
-  const room = rooms.get(code);
-
-  if(!room) return;
-
-  room.players.delete(id);
-
-  ws.playerId = null;
-  ws.roomCode = null;
-
-  if(room.hostId === id){
-    room.hostId =
-      room.players.keys().next().value || null;
-  }
-
-  if(room.players.size === 0){
-    rooms.delete(code);
-    return;
-  }
-
-  syncPlayers(room);
-}
-
-function readJson(req){
-  return new Promise((resolve,reject)=>{
-    let body = '';
-
-    req.on('data',chunk=>{
-      body += chunk;
-
-      if(body.length > 100000){
-        req.destroy();
-      }
-    });
-
-    req.on('end',()=>{
-      try{
-        resolve(body ? JSON.parse(body) : {});
-      }catch(e){
-        reject(e);
-      }
-    });
-
-    req.on('error',reject);
+function broadcastPlayers(room) {
+  broadcast(room, {
+    type: 'players',
+    code: room.code,
+    hostId: room.hostId,
+    mapId: room.mapId,
+    maxPlayers: MAX_PLAYERS,
+    players: lobbyPlayers(room)
   });
 }
 
+function clearRoomTimers(room) {
+  if (room.finishTimer) clearTimeout(room.finishTimer);
+  if (room.resetTimer) clearTimeout(room.resetTimer);
 
-// =========================
-// HTTP 서버
-// =========================
+  room.finishTimer = null;
+  room.resetTimer = null;
+}
 
-const server = http.createServer(async (req,res)=>{
+function resetRoomToLobby(room) {
+  room.state = 'lobby';
+  room.firstFinishAt = 0;
 
-  // 기록 가져오기
-  if(
-    req.url === '/api/records' &&
-    req.method === 'GET'
-  ){
-    res.writeHead(200,{
-      'content-type':
-        'application/json; charset=utf-8',
-      'cache-control':'no-store'
-    });
-
-    return res.end(
-      JSON.stringify(records.slice(0,500))
-    );
-  }
-
-
-  // 기록 추가
-  if(
-    req.url === '/api/records' &&
-    req.method === 'POST'
-  ){
-    try{
-      const data = await readJson(req);
-
-      mergeRecord(data);
-
-      res.writeHead(200,{
-        'content-type':
-          'application/json; charset=utf-8',
-        'cache-control':'no-store'
-      });
-
-      return res.end(
-        JSON.stringify(records.slice(0,500))
-      );
-
-    }catch(e){
-      res.writeHead(400);
-      return res.end('Bad request');
-    }
-  }
-
-
-  // 관리자 비밀번호 확인
-  // 비밀번호는 클라이언트 코드에 저장하지 않음
-  if(
-    req.url === '/api/admin/check' &&
-    req.method === 'POST'
-  ){
-    try{
-      const data = await readJson(req);
-
-      if(!ADMIN_PASSWORD || data.password !== ADMIN_PASSWORD){
-        res.writeHead(403);
-        return res.end('Forbidden');
-      }
-
-      res.writeHead(200,{
-        'content-type':'application/json; charset=utf-8',
-        'cache-control':'no-store'
-      });
-
-      return res.end(JSON.stringify({ok:true}));
-
-    }catch(e){
-      res.writeHead(400);
-      return res.end('Bad request');
-    }
-  }
-
-
-  // 기록 삭제
-  if(
-    req.url === '/api/records' &&
-    req.method === 'DELETE'
-  ){
-    try{
-      const data = await readJson(req);
-
-      if(!ADMIN_PASSWORD || data.password !== ADMIN_PASSWORD){
-        res.writeHead(403);
-        return res.end('Forbidden');
-      }
-
-      if(data.reset){
-        records = [];
-      }else{
-        const map =
-          String(data.map || '');
-
-        const nickname =
-          String(data.nickname || '')
-            .trim()
-            .toLowerCase();
-
-        records = records.filter(
-          r =>
-            !(
-              r.map === map &&
-              r.nickname.toLowerCase() === nickname
-            )
-        );
-      }
-
-      sortRecords();
-
-      res.writeHead(200,{
-        'content-type':
-          'application/json; charset=utf-8',
-        'cache-control':'no-store'
-      });
-
-      return res.end(
-        JSON.stringify(records.slice(0,500))
-      );
-
-    }catch(e){
-      res.writeHead(400);
-      return res.end('Bad request');
-    }
-  }
-
-
-  // 서버 상태
-  if(req.url === '/health'){
-    res.writeHead(200,{
-      'content-type':'application/json'
-    });
-
-    return res.end(
-      JSON.stringify({
-        ok:true,
-        rooms:rooms.size
-      })
-    );
-  }
-
-
-  // =========================
-  // 정적 파일
-  // =========================
-
-  let reqPath =
-    (req.url || '/').split('?')[0];
-
-  if(reqPath === '/'){
-    reqPath = '/index.html';
-  }
-
-  const safe =
-    path.normalize(reqPath)
-      .replace(/^([.][.][\\/])+/,'');
-
-  const file =
-    path.join(PUBLIC,safe);
-
-  if(!file.startsWith(PUBLIC)){
-    return res
-      .writeHead(403)
-      .end('Forbidden');
-  }
-
-  fs.readFile(file,(err,data)=>{
-    if(err){
-      res.writeHead(404);
-      return res.end('Not found');
-    }
-
-    const ext =
-      path.extname(file);
-
-    const type =
-      ext === '.html'
-        ? 'text/html; charset=utf-8'
-        : ext === '.js'
-        ? 'text/javascript; charset=utf-8'
-        : 'application/octet-stream';
-
-    res.writeHead(200,{
-      'content-type':type
-    });
-
-    res.end(data);
-  });
-});
-
-
-// =========================
-// WebSocket 서버
-// =========================
-
-const wss =
-  new WebSocketServer({
-    server
+  room.players.forEach(p => {
+    p.ready = false;
+    p.finished = false;
+    p.finishTime = null;
+    p.state = null;
+    p.lap = 1;
+    p.lapProgressAccum = 0;
+    p.lastStateAt = 0;
   });
 
-wss.on('connection',(ws)=>{
+  room.finishTimer = null;
+  room.resetTimer = null;
 
-  const id = uid();
+  broadcastPlayers(room);
+}
 
-  ws.playerId = id;
+function rankRoom(room) {
+  const entries = [...room.players.values()];
 
-  // 접속 직후 자신의 ID 전달
-  send(ws,{
-    type:'hello',
-    id
-  });
-
-
-  ws.on('message',(buf)=>{
-
-    let m;
-
-    try{
-      m = JSON.parse(
-        buf.toString()
-      );
-    }catch{
-      return;
-    }
-
-
-    // =========================
-    // 방 만들기
-    // =========================
-
-    if(m.type === 'createRoom'){
-
-      leave(ws);
-
-      const code = roomCode();
-
-      const player = {
-        id,
-        ws,
-        name:
-          String(
-            m.name || '플레이어'
-          ).slice(0,12),
-
-        carId:
-          Number(m.carId || 0),
-
-        ready:false,
-        finished:false,
-        finishTime:0,
-        state:{}
-      };
-
-      const room = {
-        code,
-        hostId:id,
-
-        mapId:
-          Number(m.mapId || 0),
-
-        randomMode:null,
-
-        started:false,
-
-        firstFinisherId:null,
-
-        finishDeadline:0,
-
-        finishRanks:[],
-
-        players:
-          new Map([
-            [id,player]
-          ])
-      };
-
-      rooms.set(code,room);
-
-      ws.roomCode = code;
-
-      // 현재 HTML이 기다리는 메시지
-      send(ws,{
-        type:'room',
-        code,
-        hostId:id,
-        mapId:room.mapId,
-        randomMode:room.randomMode,
-        players:
-          publicPlayers(room)
-      });
-
-      return;
-    }
-
-
-    // =========================
-    // 방 참가
-    // =========================
-
-    if(m.type === 'joinRoom'){
-
-      const code =
-        String(m.code || '')
-          .toUpperCase();
-
-      const room =
-        rooms.get(code);
-
-      if(!room){
-        return send(ws,{
-          type:'error',
-          message:'방을 찾을 수 없습니다.'
-        });
-      }
-
-      if(room.started){
-        return send(ws,{
-          type:'error',
-          message:'이미 시작된 방입니다.'
-        });
-      }
-
-      if(
-        room.players.size >=
-        MAX_PLAYERS
-      ){
-        return send(ws,{
-          type:'error',
-          message:'방이 가득 찼습니다.'
-        });
-      }
-
-      leave(ws);
-
-      room.players.set(
-        id,
-        {
-          id,
-          ws,
-
-          name:
-            String(
-              m.name || '플레이어'
-            ).slice(0,12),
-
-          carId:
-            Number(m.carId || 0),
-
-          ready:false,
-          finished:false,
-          finishTime:0,
-          state:{}
-        }
-      );
-
-      if(!room.hostId){
-        room.hostId = id;
-      }
-
-      ws.roomCode = code;
-
-      send(ws,{
-        type:'room',
-        code,
-        hostId:room.hostId,
-        mapId:room.mapId,
-        randomMode:room.randomMode,
-        players:
-          publicPlayers(room)
-      });
-
-      syncPlayers(room);
-
-      return;
-    }
-
-
-    // 방에 들어와 있지 않으면
-    // 아래 명령들은 처리하지 않음
-    const room =
-      rooms.get(ws.roomCode);
-
-    if(!room) return;
-
-    const me =
-      room.players.get(id);
-
-    if(!me) return;
-
-
-    // =========================
-    // 카트 선택
-    // =========================
-
-    if(m.type === 'carSelect'){
-
-      if(room.started) return;
-
-      me.carId =
-        Number.isFinite(
-          Number(m.carId)
-        )
-          ? Number(m.carId)
-          : 0;
-
-      me.ready = false;
-
-      syncPlayers(room);
-
-      return;
-    }
-
-
-    // =========================
-    // 준비
-    // =========================
-
-    if(m.type === 'ready'){
-
-      if(room.started) return;
-
-      me.ready = !!m.ready;
-
-      if(
-        Number.isFinite(
-          Number(m.carId)
-        )
-      ){
-        me.carId =
-          Number(m.carId);
-      }
-
-      syncPlayers(room);
-
-      return;
-    }
-
-
-    // =========================
-    // 맵 선택
-    // =========================
-
-    if(m.type === 'mapSelect'){
-
-      if(
-        room.started ||
-        room.hostId !== id
-      ){
-        return;
-      }
-
-      room.mapId =
-        Number(m.mapId || 0);
-
-      room.randomMode = null;
-
-      // 맵 변경하면 모두 다시 준비
-      for(
-        const p of room.players.values()
-      ){
-        p.ready = false;
-      }
-
-      broadcast(room,{
-        type:'mapSelected',
-        mapId:room.mapId,
-        randomMode:room.randomMode,
-        players:
-          publicPlayers(room)
-      });
-
-      return;
-    }
-
-
-    // =========================
-    // 랜덤 맵
-    // =========================
-
-    if(m.type === 'randomMap'){
-
-      if(
-        room.started ||
-        room.hostId !== id
-      ){
-        return;
-      }
-
-      const stars =
-        m.stars === null ||
-        m.stars === undefined
-          ? null
-          : Math.max(
-              1,
-              Math.min(
-                5,
-                Number(m.stars) || 1
-              )
-            );
-
-      room.randomMode =
-        stars === null
-          ? -1
-          : stars;
-
-      for(
-        const p of room.players.values()
-      ){
-        p.ready = false;
-      }
-
-      broadcast(room,{
-        type:'mapSelected',
-        mapId:room.mapId,
-        randomMode:room.randomMode,
-        players:
-          publicPlayers(room)
-      });
-
-      return;
-    }
-
-
-    // =========================
-    // 레이스 시작
-    // =========================
-
-    if(m.type === 'startRace'){
-
-      if(room.hostId !== id){
-
-        return send(ws,{
-          type:'error',
-          message:
-            '방장만 레이스를 시작할 수 있습니다.'
-        });
-      }
-
-      const allReady =
-        room.players.size > 0 &&
-        [
-          ...room.players.values()
-        ].every(
-          p => p.ready
-        );
-
-      if(!allReady){
-
-        return send(ws,{
-          type:'error',
-          message:
-            '모든 플레이어가 준비해야 합니다.'
-        });
-      }
-
-
-      // 랜덤 맵 처리
-      if(
-        room.randomMode !== null &&
-        room.randomMode !== undefined
-      ){
-
-        const candidates =
-          MAP_STARS
-            .map(
-              (stars,i)=>({
-                stars,
-                i
-              })
-            )
-            .filter(
-              x =>
-                room.randomMode === -1 ||
-                x.stars === room.randomMode
-            );
-
-        if(candidates.length){
-
-          room.mapId =
-            candidates[
-              Math.floor(
-                Math.random() *
-                candidates.length
-              )
-            ].i;
-        }
-
-      }else{
-
-        if(
-          Number.isFinite(
-            Number(m.mapId)
-          )
-        ){
-          room.mapId =
-            Number(m.mapId);
-        }
-      }
-
-
-      const actualMapId =
-        room.mapId;
-
-      room.randomMode = null;
-
-      room.started = true;
-
-      room.firstFinisherId = null;
-
-      room.finishDeadline = 0;
-
-      room.finishRanks = [];
-
-
-      for(
-        const p of room.players.values()
-      ){
-        p.ready = false;
-        p.finished = false;
-        p.finishTime = 0;
-        p.state = {};
-      }
-
-
-      // 현재 HTML이 기다리는 메시지
-      broadcast(room,{
-        type:'raceStart',
-        mapId:actualMapId
-      });
-
-      return;
-    }
-
-
-    // =========================
-    // 완주
-    // =========================
-
-    if(m.type === 'finishRace'){
-
-      if(
-        !room.started ||
-        me.finished
-      ){
-        return;
-      }
-
-      me.finished = true;
-      me.finishTime = Math.max(0,Number(m.time)||0);
-
-      if(Number.isFinite(Number(m.lap))){
-        me.state.lap = Math.max(
-          1,
-          Math.floor(Number(m.lap))
-        );
-      }
-
-      if(Number.isFinite(Number(m.progress))){
-        me.state.progress = Math.max(
-          0,
-          Math.min(0.999999,Number(m.progress))
-        );
-      }
-
-      const rank =
-        room.finishRanks.length + 1;
-
-      room.finishRanks.push({
-        id,
-        time:
-          Number(m.time) || 0,
-        rank
-      });
-
-
-      // 첫 완주자가 나오면
-      // 10초 동안 나머지 플레이어 대기
-      if(!room.firstFinisherId){
-
-        room.firstFinisherId = id;
-
-        room.finishDeadline =
-          Date.now() + 10000;
-
-        broadcast(room,{
-          type:'firstFinish',
-          id,
-          remaining:10000
-        });
-
-      }else{
-
-        send(ws,{
-          type:'raceFinished',
-          rank
-        });
-      }
-
-
-      // 전원 완주
-      if(
-        room.finishRanks.length >=
-        room.players.size
-      ){
-
-        room.started = false;
-
-        const rankings =
-          buildRankings(room);
-
-        broadcast(room,{
-          type:'raceEnd',
-          reason:'allFinished',
-          rankings
-        });
-      }
-
-      return;
-    }
-
-
-    // =========================
-    // 플레이어 위치/상태
-    // =========================
-
-    if(m.type === 'state'){
-
-      me.state = {
-        x:Number(m.x) || 0,
-        y:Number(m.y) || 0,
-        z:Number(m.z) || 0,
-        rot:Number(m.rot) || 0,
-        color:
-          Number(m.color) ||
-          0xffffff,
-        lap:
-          Math.max(1,Math.floor(Number(m.lap) || 1)),
-        progress:
-          Number.isFinite(Number(m.progress))
-            ? Math.max(0,Math.min(0.999999,Number(m.progress)))
-            : 0,
-        speed:
-          Number(m.speed) || 0
-      };
-
-      return;
-    }
-
-  });
-
-
-  // 연결 종료
-  ws.on('close',()=>{
-    leave(ws);
-  });
-
-  ws.on('error',()=>{
-    leave(ws);
-  });
-
-});
-
-
-// =========================
-// 랭킹
-// =========================
-
-function buildRankings(room){
-
-  const ranked = [...room.players.values()].sort((a,b)=>{
-
-    const aLap = Math.max(1,Number(a.state?.lap)||1);
-    const bLap = Math.max(1,Number(b.state?.lap)||1);
-
-    // 1순위: 랩 수
-    if(aLap !== bLap){
-      return bLap-aLap;
-    }
-
-    const aProgress = Math.max(
-      0,
-      Math.min(0.999999,Number(a.state?.progress)||0)
-    );
-
-    const bProgress = Math.max(
-      0,
-      Math.min(0.999999,Number(b.state?.progress)||0)
-    );
-
-    // 2순위: 코스 진행도
-    if(Math.abs(aProgress-bProgress) > 0.0001){
-      return bProgress-aProgress;
-    }
-
-    // 진행도가 같으면 완주한 플레이어 우선
-    if(!!a.finished !== !!b.finished){
+  entries.sort((a, b) => {
+    if (!!a.finished !== !!b.finished) {
       return a.finished ? -1 : 1;
     }
 
-    // 둘 다 완주했다면 완주 시간이 빠른 순서
-    if(a.finished && b.finished){
-      return (a.finishTime||0)-(b.finishTime||0);
+    if (a.finished && b.finished) {
+      return (
+        (Number(a.finishTime) || Infinity) -
+        (Number(b.finishTime) || Infinity)
+      );
     }
 
-    return String(a.name||'').localeCompare(String(b.name||''));
+    const aLap = Number(a.lap) || 1;
+    const bLap = Number(b.lap) || 1;
+
+    const aProgress = Number(a.state?.progress) || 0;
+    const bProgress = Number(b.state?.progress) || 0;
+
+    return bLap - aLap || bProgress - aProgress;
   });
 
-  return ranked.map((p,i)=>({
-    rank:i+1,
-    id:p.id,
-    name:p.name||'플레이어',
-    time:p.finished ? (Number(p.finishTime)||0) : 0,
-    car:carsName(p.carId),
-    finished:!!p.finished,
-    lap:Math.max(1,Number(p.state?.lap)||1),
-    progress:Math.max(
-      0,
-      Math.min(0.999999,Number(p.state?.progress)||0)
-    )
+  return entries.map((p, index) => ({
+    rank: index + 1,
+    id: p.id,
+    name: p.name,
+    finished: !!p.finished,
+    time: p.finished ? Number(p.finishTime) : null,
+    car: [
+      '레드 볼트',
+      '블루 스톰',
+      '퍼플 드리프터',
+      '그린 스프린터',
+      '블랙 가디언'
+    ][p.carId] || '카트',
+    lap: Number(p.lap) || 1,
+    progress: Number(p.state?.progress) || 0
   }));
 }
 
+function finishRoom(room) {
+  if (!room || room.state !== 'racing') return;
 
-function carsName(carId){
+  room.state = 'finished';
 
-  const names = [
-    '레드 볼트',
-    '블루 스톰',
-    '퍼플 드리프터',
-    '그린 스프린터',
-    '충돌형 카트'
-  ];
+  if (room.finishTimer) {
+    clearTimeout(room.finishTimer);
+  }
 
-  return (
-    names[Number(carId)] ||
-    '-'
-  );
+  room.finishTimer = null;
+
+  broadcast(room, {
+    type: 'raceEnd',
+    rankings: rankRoom(room)
+  });
+
+  room.resetTimer = setTimeout(() => {
+    if (
+      rooms.get(room.code) === room &&
+      room.state === 'finished'
+    ) {
+      resetRoomToLobby(room);
+    }
+  }, LOBBY_RESET_DELAY_MS);
 }
 
+function detachPlayer(player) {
+  const room = player.roomCode
+    ? rooms.get(player.roomCode)
+    : null;
 
-// =========================
-// 온라인 상태 전송
-// =========================
-//
-// 기존보다 전송 빈도를 낮춰
-// 여러 명이 동시에 플레이할 때
-// 네트워크 부담을 줄임.
-//
-// 100ms = 초당 약 10회
-// =========================
+  if (!room) return;
 
-setInterval(()=>{
+  room.players.delete(player.id);
+  player.roomCode = '';
 
-  for(
-    const room of rooms.values()
-  ){
+  if (room.players.size === 0) {
+    clearRoomTimers(room);
+    rooms.delete(room.code);
+    return;
+  }
 
-    // 레이스 종료 제한시간
-    if(
-      room.started &&
-      room.finishDeadline &&
-      Date.now() >=
-        room.finishDeadline
-    ){
+  if (room.hostId === player.id) {
+    room.hostId = room.players.keys().next().value;
+  }
 
-      room.started = false;
-
-      const rankings =
-        buildRankings(room);
-
-
-      for(
-        const p of room.players.values()
-      ){
-
-        if(!p.finished){
-
-          send(p.ws,{
-            type:'raceTimeout'
-          });
-        }
-      }
-
-
-      broadcast(room,{
-        type:'raceEnd',
-        reason:'timeout',
-        rankings
-      });
-
-      continue;
-    }
-
-
-    if(!room.started){
-      continue;
-    }
-
-
-    const players =
-      [
-        ...room.players.values()
-      ].map(p=>({
-        id:p.id,
-        name:p.name,
-        ...p.state,
-        carId:p.carId,
-        finished:!!p.finished
-      }));
-
-
-    broadcast(room,{
-      type:'snapshot',
-      players
+  if (room.state === 'lobby') {
+    broadcastPlayers(room);
+  } else if (room.state === 'racing') {
+    broadcast(room, {
+      type: 'snapshot',
+      players: snapshotPlayers(room)
     });
 
+    if ([...room.players.values()].every(p => p.finished)) {
+      finishRoom(room);
+    }
+  }
+}
+
+function snapshotPlayers(room) {
+  return [...room.players.values()].map(p => {
+    const s = p.state || {};
+
+    return {
+      id: p.id,
+      name: p.name,
+      carId: p.carId,
+      x: Number.isFinite(s.x) ? s.x : null,
+      y: Number.isFinite(s.y) ? s.y : 0.08,
+      z: Number.isFinite(s.z) ? s.z : null,
+      rot: Number.isFinite(s.rot) ? s.rot : 0,
+      color: Number.isFinite(s.color) ? s.color : null,
+      lap: Number(p.lap) || 1,
+      progress: Number(s.progress) || 0,
+      speed: Number(s.speed) || 0,
+      finished: !!p.finished,
+      time: p.finished ? Number(p.finishTime) : null
+    };
+  });
+}
+
+/*
+ * 실제 코스 진행량 누적.
+ * 뒤로 이동하면 진행량이 감소하므로
+ * 출발선 뒤로 갔다가 다시 통과하는 것만으로는
+ * 한 바퀴가 인정되지 않는다.
+ */
+function advanceVerifiedLap(player, nextProgress) {
+  const previous = Number.isFinite(player.state?.progress)
+    ? player.state.progress
+    : null;
+
+  if (previous === null) return;
+
+  let step = nextProgress - previous;
+
+  if (step > 0.5) {
+    step -= 1;
+  } else if (step < -0.5) {
+    step += 1;
   }
 
-},100);
+  // 갑작스러운 위치 투영 점프는 무시한다.
+  if (Math.abs(step) >= 0.08) return;
 
+  player.lapProgressAccum =
+    (Number(player.lapProgressAccum) || 0) + step;
 
-// =========================
-// 서버 시작
-// =========================
-
-server.listen(
-  PORT,
-  ()=>{
-    console.log(
-      `MINI KART server listening on ${PORT}`
+  if (player.lapProgressAccum >= 1) {
+    player.lap = Math.min(
+      99,
+      (Number(player.lap) || 1) + 1
     );
+
+    player.lapProgressAccum -= 1;
   }
-);
+}
+
+function handleMessage(player, raw) {
+  let message;
+
+  try {
+    message = JSON.parse(raw.toString());
+  } catch {
+    return;
+  }
+
+  if (
+    !message ||
+    typeof message !== 'object' ||
+    typeof message.type !== 'string'
+  ) {
+    return;
+  }
+
+  if (message.type === 'createRoom') {
+    detachPlayer(player);
+
+    const code = createRoomCode();
+
+    const room = {
+      code,
+      hostId: player.id,
+      mapId: intInRange(message.mapId, 0, 12, 0),
+      state: 'lobby',
+      firstFinishAt: 0,
+      finishTimer: null,
+      resetTimer: null,
+      players: new Map()
+    };
+
+    player.roomCode = code;
+    player.name = cleanName(message.name);
+    player.carId = intInRange(message.carId, 0, 4, 0);
+    player.ready = false;
+    player.finished = false;
+    player.finishTime = null;
+    player.state = null;
+    player.lap = 1;
+    player.lapProgressAccum = 0;
+
+    room.players.set(player.id, player);
+    rooms.set(code, room);
+
+    sendRoom(room, player);
+    return;
+  }
+
+  if (message.type === 'joinRoom') {
+    const code = String(message.code || '')
+      .trim()
+      .toUpperCase()
+      .slice(0, 5);
+
+    const room = rooms.get(code);
+
+    if (!room) {
+      return send(player.ws, {
+        type: 'error',
+        message: '방을 찾을 수 없습니다. 방 코드를 확인하세요.'
+      });
+    }
+
+    if (room.state !== 'lobby') {
+      return send(player.ws, {
+        type: 'error',
+        message: '이미 레이스가 시작된 방입니다.'
+      });
+    }
+
+    if (room.players.size >= MAX_PLAYERS) {
+      return send(player.ws, {
+        type: 'error',
+        message: '방 정원이 가득 찼습니다. 최대 5명까지 참가할 수 있습니다.'
+      });
+    }
+
+    detachPlayer(player);
+
+    player.roomCode = code;
+    player.name = cleanName(message.name);
+    player.carId = intInRange(message.carId, 0, 4, 0);
+    player.ready = false;
+    player.finished = false;
+    player.finishTime = null;
+    player.state = null;
+    player.lap = 1;
+    player.lapProgressAccum = 0;
+
+    room.players.set(player.id, player);
+
+    sendRoom(room, player);
+    broadcastPlayers(room);
+    return;
+  }
+
+  const room = player.roomCode
+    ? rooms.get(player.roomCode)
+    : null;
+
+  if (!room) return;
+
+  if (message.type === 'carSelect' && room.state === 'lobby') {
+    player.carId = intInRange(
+      message.carId,
+      0,
+      4,
+      player.carId
+    );
+
+    player.ready = false;
+    broadcastPlayers(room);
+    return;
+  }
+
+  if (message.type === 'ready' && room.state === 'lobby') {
+    player.carId = intInRange(
+      message.carId,
+      0,
+      4,
+      player.carId
+    );
+
+    player.ready = !!message.ready;
+    broadcastPlayers(room);
+    return;
+  }
+
+  if (message.type === 'mapSelect' && room.state === 'lobby') {
+    if (player.id !== room.hostId) {
+      return send(player.ws, {
+        type: 'error',
+        message: '방장만 맵을 변경할 수 있습니다.'
+      });
+    }
+
+    room.mapId = intInRange(
+      message.mapId,
+      0,
+      12,
+      room.mapId
+    );
+
+    broadcast(room, {
+      type: 'mapSelected',
+      mapId: room.mapId,
+      players: lobbyPlayers(room)
+    });
+
+    return;
+  }
+
+  if (message.type === 'startRace' && room.state === 'lobby') {
+    if (player.id !== room.hostId) {
+      return send(player.ws, {
+        type: 'error',
+        message: '방장만 레이스를 시작할 수 있습니다.'
+      });
+    }
+
+    if (
+      room.players.size === 0 ||
+      ![...room.players.values()].every(p => p.ready)
+    ) {
+      return send(player.ws, {
+        type: 'error',
+        message: '모든 플레이어가 준비 완료해야 시작할 수 있습니다.'
+      });
+    }
+
+    room.mapId = intInRange(
+      message.mapId,
+      0,
+      12,
+      room.mapId
+    );
+
+    room.state = 'racing';
+    room.firstFinishAt = 0;
+
+    for (const p of room.players.values()) {
+      p.finished = false;
+      p.finishTime = null;
+      p.state = null;
+      p.lap = 1;
+      p.lapProgressAccum = 0;
+      p.lastStateAt = 0;
+    }
+
+    broadcast(room, {
+      type: 'raceStart',
+      mapId: room.mapId
+    });
+
+    return;
+  }
+
+  if (
+    message.type === 'state' &&
+    room.state === 'racing' &&
+    !player.finished
+  ) {
+    const now = Date.now();
+
+    // 초당 약 20개까지만 반영한다.
+    if (
+      player.lastStateAt &&
+      now - player.lastStateAt < 24
+    ) {
+      return;
+    }
+
+    player.lastStateAt = now;
+
+    const finite = (value, fallback, min, max) => {
+      const n = Number(value);
+
+      return Number.isFinite(n)
+        ? Math.max(min, Math.min(max, n))
+        : fallback;
+    };
+
+    player.carId = intInRange(
+      message.carId,
+      0,
+      4,
+      player.carId
+    );
+
+    const nextProgress = finite(
+      message.progress,
+      0,
+      0,
+      1
+    );
+
+    advanceVerifiedLap(player, nextProgress);
+
+    player.state = {
+      x: finite(message.x, 0, -5000, 5000),
+      y: finite(message.y, 0.08, -100, 100),
+      z: finite(message.z, 0, -5000, 5000),
+      rot: finite(message.rot, 0, -1000, 1000),
+      color: finite(message.color, 0xffffff, 0, 0xffffff),
+      lap: Number(player.lap) || 1,
+      progress: nextProgress,
+      speed: finite(message.speed, 0, -200, 250)
+    };
+
+    return;
+  }
+
+  if (
+    message.type === 'finishRace' &&
+    room.state === 'racing' &&
+    !player.finished
+  ) {
+    const reportedProgress = Number(message.progress);
+
+    if (
+      Number.isFinite(reportedProgress) &&
+      reportedProgress >= 0 &&
+      reportedProgress <= 1
+    ) {
+      advanceVerifiedLap(player, reportedProgress);
+
+      if (player.state) {
+        player.state.progress = reportedProgress;
+      }
+    }
+
+    const time = Number(message.time);
+
+    player.finished = true;
+
+    player.finishTime =
+      Number.isFinite(time) && time > 0
+        ? Math.min(time, 24 * 60 * 60)
+        : null;
+
+    if (!room.firstFinishAt) {
+      room.firstFinishAt = Date.now();
+
+      broadcast(room, {
+        type: 'firstFinish',
+        remaining: FIRST_FINISH_WINDOW_MS
+      });
+
+      room.finishTimer = setTimeout(
+        () => finishRoom(room),
+        FIRST_FINISH_WINDOW_MS
+      );
+    }
+
+    if (
+      [...room.players.values()].every(p => p.finished)
+    ) {
+      finishRoom(room);
+    }
+
+    return;
+  }
+}
+
+wss.on('connection', ws => {
+  ws.isAlive = true;
+
+  const player = {
+    id: crypto.randomUUID(),
+    ws,
+    roomCode: '',
+    name: '플레이어',
+    carId: 0,
+    ready: false,
+    finished: false,
+    finishTime: null,
+    state: null,
+    lap: 1,
+    lapProgressAccum: 0,
+    lastStateAt: 0
+  };
+
+  sessions.set(ws, player);
+
+  send(ws, {
+    type: 'hello',
+    id: player.id
+  });
+
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
+
+  ws.on('message', raw => {
+    handleMessage(player, raw);
+  });
+
+  ws.on('close', () => {
+    detachPlayer(player);
+    sessions.delete(ws);
+  });
+
+  ws.on('error', error => {
+    if (process.env.NODE_ENV !== 'production') {
+      console.error('WebSocket 오류:', error.message);
+    }
+  });
+});
+
+// 초당 20회 스냅샷 전송
+const snapshotTimer = setInterval(() => {
+  for (const room of rooms.values()) {
+    if (room.state !== 'racing') continue;
+
+    broadcast(room, {
+      type: 'snapshot',
+      players: snapshotPlayers(room)
+    });
+  }
+}, SNAPSHOT_INTERVAL_MS);
+
+snapshotTimer.unref?.();
+
+// 연결 상태 확인
+const heartbeatTimer = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.isAlive === false) {
+      ws.terminate();
+      continue;
+    }
+
+    ws.isAlive = false;
+
+    try {
+      ws.ping();
+    } catch {
+      ws.terminate();
+    }
+  }
+}, 25_000);
+
+heartbeatTimer.unref?.();
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(
+    `3D 카트 레이싱 서버 실행: ${PORT} (방 최대 ${MAX_PLAYERS}명)`
+  );
+});
+
+process.on('SIGTERM', () => {
+  clearInterval(snapshotTimer);
+  clearInterval(heartbeatTimer);
+
+  for (const room of rooms.values()) {
+    clearRoomTimers(room);
+  }
+
+  server.close(() => process.exit(0));
+});
